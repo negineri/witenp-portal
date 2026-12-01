@@ -96,6 +96,49 @@ INFERENCE_MESSAGES = {
 }
 
 
+# VM の依頼の画面の文言。エージェント (vm-agent) のエラーコードも
+VM_MESSAGES = {
+    "requested": (
+        "ok",
+        "依頼を出しました。管理者が確かめて承認すると反映されます (VM ができるまで数分、Desktop は 1 時間ほど)。",
+    ),
+    "invalid_name": (
+        "error",
+        "名前は英小文字・数字・- の 20 文字までで、先頭と末尾は英数字にしてください。",
+    ),
+    "invalid_os": ("error", "OS を選んでください。"),
+    "invalid_size": ("error", "この OS では選べない大きさです。"),
+    "invalid_days": ("error", "期限の日数が範囲の外です。"),
+    "invalid_port": ("error", "公開するポートは 1 から 65535 の番号にしてください。"),
+    "name_taken": ("error", "この名前の VM は既にあるか、依頼中です。"),
+    "too_many_vms": (
+        "error",
+        "VM の台数の上限に達しています (依頼中のものも数えます)。",
+    ),
+    "pending_request": (
+        "error",
+        "この VM には承認待ちの依頼があります。承認されてからやり直してください。",
+    ),
+    "no_change": ("error", "今の設定と同じです。"),
+    "confirm_mismatch": ("error", "確認のために入れた名前が違います。"),
+    "not_found": ("error", "その VM はありません。"),
+    "not_allowed": ("error", "VM を頼む権限がありません。"),
+    "username_not_allowed": (
+        "error",
+        "このユーザー名では VM を頼めません。管理者に連絡してください。",
+    ),
+    "invalid_token": MESSAGES["invalid_token"],
+    "unavailable": (
+        "error",
+        "VM の受付 (vm-agent) に接続できませんでした。時間をおいてやり直してください。",
+    ),
+    "failed": (
+        "error",
+        "依頼を出せませんでした。続くようなら管理者に連絡してください。",
+    ),
+}
+
+
 def log(level: int, message: str) -> None:
     """journald が解釈する <N> 付きで 1 行ずつ出す (3=err, 4=warning, 6=info)。"""
     for line in message.splitlines() or [""]:
@@ -156,6 +199,13 @@ def smb_agent() -> Agent:
 
 def inference_agent() -> Agent:
     c = app.config["PORTAL"]["inference_agent"]
+    return Agent(url=c["url"], key=c["key"], ca_file=c["ca_file"])
+
+
+def vm_agent() -> Agent | None:
+    c = app.config["PORTAL"].get("vm_agent")
+    if not c:
+        return None
     return Agent(url=c["url"], key=c["key"], ca_file=c["ca_file"])
 
 
@@ -223,12 +273,26 @@ def inference_status() -> tuple[dict | None, str | None]:
         return None, exc.code
 
 
+def vm_status() -> tuple[dict | None, str | None]:
+    agent = vm_agent()
+    if agent is None:
+        return None, None
+    try:
+        return agent.call("GET", "/v1/vms", g.token), None
+    except AgentError as exc:
+        return None, exc.code
+
+
 @app.get("/")
 def index():
     status, error = smb_status()
     inference, inference_error = inference_status()
+    vms, vm_error = vm_status()
     return render_template(
         "index.html",
+        vm_enabled=vm_agent() is not None,
+        vms=vms,
+        vm_error=VM_MESSAGES.get(vm_error, VM_MESSAGES["failed"]) if vm_error else None,
         services=app.config["PORTAL"]["services"],
         smb=status,
         smb_error=MESSAGES.get(error, MESSAGES["failed"]) if error else None,
@@ -397,3 +461,83 @@ def rdp_file():
             "Content-Disposition": f'attachment; filename="{host.split(".")[0]}.rdp"'
         },
     )
+
+
+# --- VM の依頼 (vm-agent) ------------------------------------------------- #
+# VM は作らず、ansible-witenp に PR を出す。管理者がマージすると CI が作る
+
+
+def vm_message(code: str | None):
+    return VM_MESSAGES.get(code, VM_MESSAGES["failed"]) if code else None
+
+
+@app.get("/vm")
+def vm():
+    if vm_agent() is None:
+        abort(404)
+    status, error = vm_status()
+    message = vm_message(error or request.args.get("result"))
+    return render_template(
+        "vm.html", status=status, message=message, pr=request.args.get("pr")
+    )
+
+
+def int_field(name: str) -> int | str | None:
+    """フォームの数値。空なら None、数でなければ文字列のまま (エージェントが断る)。"""
+    value = request.form.get(name, "").strip()
+    if not value:
+        return None
+    return int(value) if value.isdigit() else value
+
+
+def vm_action(method: str, path: str, body: dict | None):
+    agent = vm_agent()
+    if agent is None:
+        abort(404)
+    try:
+        result = agent.call(method, path, g.token, body)
+    except AgentError as exc:
+        return redirect(url_for("vm", result=exc.code))
+    number = (result.get("pull_request") or {}).get("number")
+    return redirect(url_for("vm", result="requested", pr=number))
+
+
+@app.post("/vm/create")
+def vm_create():
+    body = {
+        "name": request.form.get("name", "").strip(),
+        "os": request.form.get("os", ""),
+        "size": request.form.get("size", ""),
+        "days": int_field("days"),
+        "public_port": int_field("public_port"),
+    }
+    return vm_action("POST", "/v1/vms", body)
+
+
+VM_NAME = re.compile(r"[a-z0-9-]{1,63}")
+
+
+def vm_path(name: str, suffix: str = "") -> str:
+    if not VM_NAME.fullmatch(name):
+        abort(404)
+    return f"/v1/vms/{name}{suffix}"
+
+
+@app.post("/vm/<name>/extend")
+def vm_extend(name: str):
+    return vm_action("POST", vm_path(name, "/extend"), {"days": int_field("days")})
+
+
+@app.post("/vm/<name>/public")
+def vm_public(name: str):
+    port = None if request.form.get("disable") else int_field("public_port")
+    if port is None and not request.form.get("disable"):
+        return redirect(url_for("vm", result="invalid_port"))
+    return vm_action("PUT", vm_path(name, "/public"), {"public_port": port})
+
+
+@app.post("/vm/<name>/delete")
+def vm_delete(name: str):
+    if request.form.get("confirm", "").strip() != name:
+        return redirect(url_for("vm", result="confirm_mismatch"))
+    return vm_action("DELETE", vm_path(name), None)
