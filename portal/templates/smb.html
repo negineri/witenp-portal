@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}smb01{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('index') }}">&larr; ポータル</a></p>
+<h1>smb01 (ファイルサーバー)</h1>
+
+{% if message %}
+<p class="message {{ message[0] }}">{{ message[1] }}</p>
+{% endif %}
+
+{% if smb %}
+<section class="panel">
+  <dl>
+    <dt>ユーザー名</dt><dd><code>{{ smb.username }}</code></dd>
+    <dt>状態</dt>
+    <dd>
+      {% if not smb.exists %}未作成{% elif smb.enabled %}<span class="ok">有効</span>{% else %}<span class="warn">無効</span>{% endif %}
+    </dd>
+    <dt>接続先</dt>
+    <dd><code>{{ share }}</code> (Windows) / <code>{{ share_url }}</code> (macOS)</dd>
+  </dl>
+  <p class="hint">
+    smb01 のパスワードは Authentik (SSO) のパスワードとは別です。
+    smb01 へは内部のネットワークか NetBird (VPN) を通して接続します。
+  </p>
+</section>
+
+{% if not smb.exists %}
+<section class="panel">
+  <h2>アカウントを作成する</h2>
+  <form method="post" action="{{ url_for('smb_create') }}">
+    {% include "_password_fields.html" %}
+    <button type="submit">作成する</button>
+  </form>
+</section>
+{% else %}
+<section class="panel">
+  <h2>パスワードを変更する</h2>
+  <form method="post" action="{{ url_for('smb_password') }}">
+    {% include "_password_fields.html" %}
+    <p class="hint">
+      Nextcloud の外部ストレージ (smb01) や web01 の rclone (<code>~/smb</code>) に
+      保存したパスワードも、変更後に入れ直してください。
+    </p>
+    <button type="submit">変更する</button>
+  </form>
+</section>
+
+<section class="panel">
+  {% if smb.enabled %}
+  <h2>アカウントを無効にする</h2>
+  <p>無効にすると smb01 に接続できなくなります。ファイルは消えません。</p>
+  <form method="post" action="{{ url_for('smb_disable') }}">
+    <button type="submit" class="danger">無効にする</button>
+  </form>
+  {% else %}
+  <h2>アカウントを有効にする</h2>
+  <form method="post" action="{{ url_for('smb_enable') }}">
+    <button type="submit">有効にする</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

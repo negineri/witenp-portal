@@ -1,0 +1,29 @@
+# v<年>.<月>.<連番> のタグで、配置用の tar.gz と SHA256SUMS を Release に載せる。
+# ansible-witenp の fetch_witenp_portal ロールがこれを取る
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv run --group dev pytest
+      - name: Build the archive
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          name="witenp-portal-${version}"
+          git archive --prefix="${name}/" -o "${name}.tar.gz" "$GITHUB_REF_NAME"
+          sha256sum "${name}.tar.gz" > SHA256SUMS
+          echo "name=${name}" >> "$GITHUB_ENV"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "${name}.tar.gz" SHA256SUMS --generate-notes --verify-tag

@@ -1,0 +1,12 @@
+[project]
+name = "witenp-portal"
+version = "0"
+requires-python = ">=3.13"
+dependencies = []
+
+[dependency-groups]
+# ホストでは Debian のパッケージ (python3-flask、python3-jwt、python3-cryptography) を使う
+dev = ["black", "cryptography", "flask", "pyjwt", "pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>ようこそ、{{ username }} さん</h1>
+
+<section>
+  <h2>アカウント</h2>
+  <div class="cards">
+    <a class="card" href="{{ url_for('smb') }}">
+      <h3>smb01 (ファイルサーバー)</h3>
+      {% if smb_error %}
+        <p class="status error">{{ smb_error[1] }}</p>
+      {% elif not smb.exists %}
+        <p class="status">未作成</p>
+      {% elif smb.enabled %}
+        <p class="status ok">有効</p>
+      {% else %}
+        <p class="status warn">無効</p>
+      {% endif %}
+      <p>Samba のアカウントの作成とパスワードの変更</p>
+    </a>
+    <a class="card" href="{{ url_for('inference') }}">
+      <h3>推論 API (gpu01)</h3>
+      {% if inference_error %}
+        <p class="status error">{{ inference_error[1] }}</p>
+      {% elif inference.exists %}
+        <p class="status ok">API キーあり</p>
+      {% else %}
+        <p class="status">未発行</p>
+      {% endif %}
+      <p>LLM (Qwen・Gemma・PLaMo) を OpenAI 互換の API で使うための API キー</p>
+    </a>
+    <a class="card" href="{{ url_for('rdp') }}">
+      <h3>リモートデスクトップ</h3>
+      <p>Ubuntu Desktop (cx01 など) に RDP で接続するためのファイル (.rdp) と入口のパスワード</p>
+    </a>
+  </div>
+</section>
+
+{% if services %}
+<section>
+  <h2>サービス</h2>
+  <div class="cards">
+    {% for s in services %}
+    <a class="card" href="{{ s.url }}">
+      <h3>{{ s.name }}</h3>
+      <p>{{ s.description }}</p>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}

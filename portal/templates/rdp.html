@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}リモートデスクトップ{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('index') }}">&larr; ポータル</a></p>
+<h1>リモートデスクトップ (RDP)</h1>
+
+{% if error %}
+<p class="message error">{{ error }}</p>
+{% endif %}
+
+<section class="panel">
+  <h2>接続ファイル (.rdp) を作る</h2>
+  <form method="get" action="{{ url_for('rdp_file') }}">
+    <label>接続先のホスト名
+      <input type="text" name="host" value="{{ host }}" placeholder="cx01" maxlength="253"
+             autocapitalize="off" autocomplete="off" spellcheck="false" required>
+    </label>
+    <p class="hint">
+      ドットを含まない名前には <code>.{{ domain }}</code> を付けます
+      (<code>cx01</code> → <code>cx01.{{ domain }}</code>)。
+    </p>
+    <button type="submit">ダウンロードする</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>接続のしかた</h2>
+  <ol>
+    <li>ダウンロードした <code>.rdp</code> を Windows App (macOS) やリモート デスクトップ接続 (Windows) で開きます。</li>
+    <li>最初の認証では、全マシン共通の次のユーザー名とパスワードを入れます。
+      <dl>
+        <dt>ユーザー名</dt><dd><code>{{ rdp_username }}</code></dd>
+        <dt>パスワード</dt><dd><code class="secret">{{ rdp_password }}</code></dd>
+      </dl>
+    </li>
+    <li>自己署名の証明書の確認が出たら、接続先のホスト名を確かめてから続けます。</li>
+    <li>Ubuntu のログイン画面で、自分のユーザー名 (<code>{{ username }}</code>) と SSO のパスワードでログインします。</li>
+  </ol>
+  <ul class="hint">
+    <li>共通のパスワードは入口を通るためだけのものです。ほかの人に教えないでください。</li>
+    <li>デスクトップへは内部のネットワーク (home) から接続します。</li>
+    <li>接続できるのは、管理者がリモートデスクトップを有効にしたマシンだけです。</li>
+  </ul>
+</section>
+{% endblock %}

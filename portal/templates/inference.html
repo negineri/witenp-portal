@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}推論 API{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('index') }}">&larr; ポータル</a></p>
+<h1>推論 API (gpu01)</h1>
+
+{% if message %}
+<p class="message {{ message[0] }}">{{ message[1] }}</p>
+{% endif %}
+
+{% if key %}
+<section class="panel">
+  <h2>API キー</h2>
+  <p class="message ok">API キーを発行しました。数秒で使えるようになります。</p>
+  <p><code class="secret">{{ key }}</code></p>
+  <p class="hint">
+    この画面を離れると、もう表示できません。控えてから閉じてください。
+    なくしたときは作り直してください (前のキーは使えなくなります)。
+  </p>
+</section>
+{% endif %}
+
+{% if inference %}
+<section class="panel">
+  <dl>
+    <dt>ユーザー名</dt><dd><code>{{ inference.username }}</code></dd>
+    <dt>状態</dt>
+    <dd>
+      {% if inference.exists %}
+        <span class="ok">発行済み</span> (末尾 <code>{{ inference.hint }}</code>、{{ inference.created_at }} に発行)
+      {% else %}
+        未発行
+      {% endif %}
+    </dd>
+  </dl>
+</section>
+
+<section class="panel">
+  {% if inference.exists %}
+  <h2>API キーを作り直す</h2>
+  <p>新しいキーを発行します。今のキーはすぐに使えなくなります。</p>
+  <form method="post" action="{{ url_for('inference_issue') }}">
+    <button type="submit">作り直す</button>
+  </form>
+  {% else %}
+  <h2>API キーを発行する</h2>
+  <p>gpu01 の LLM を、手元のツール (OpenAI 互換の API に対応したもの) から使えるようにします。</p>
+  <form method="post" action="{{ url_for('inference_issue') }}">
+    <button type="submit">発行する</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>使い方</h2>
+  <p>
+    API キーを <code>Authorization: Bearer &lt;キー&gt;</code> で付けます。
+    OpenAI 互換のクライアントでは、次の base URL と API キーを設定します。
+  </p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>モデル</th><th>base URL</th><th>model</th><th>同時に流せる数</th></tr></thead>
+    <tbody>
+      {% for m in models %}
+      <tr>
+        <td>{{ m.name }}<br><span class="hint">{{ m.description }}</span></td>
+        <td><code>{{ api_base }}{{ m.path }}</code></td>
+        <td><code>{{ m.model }}</code></td>
+        <td>{{ max_conns[m.key] }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <ul class="hint">
+    <li>gpu01 へは内部のネットワークか NetBird (VPN) を通して接続します。</li>
+    <li>同時に流せる数を超えると <code>429</code> が返ります。少し待ってからやり直してください。</li>
+    <li>gpu01 はほかのサービス (dsh・翻訳サイト) と共有しています。混んでいると待たされます。</li>
+    <li>使ったトークンの数は、キーごとに記録しています。送った文章や応答の中身は記録しません。</li>
+  </ul>
+  <pre><code>curl {{ api_base }}{{ models[0].path }}/chat/completions \
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "{{ models[0].model }}", "messages": [{"role": "user", "content": "こんにちは"}]}'</code></pre>
+</section>
+
+{% if inference.exists %}
+<section class="panel">
+  <h2>API キーを削除する</h2>
+  <p>削除すると、このキーでは使えなくなります。</p>
+  <form method="post" action="{{ url_for('inference_revoke') }}">
+    <button type="submit" class="danger">削除する</button>
+  </form>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

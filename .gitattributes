@@ -1,0 +1,5 @@
+# 配置用の tar.gz (git archive) に開発用のファイルを入れない
+.github export-ignore
+tests export-ignore
+pyproject.toml export-ignore
+uv.lock export-ignore
