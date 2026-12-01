@@ -29,6 +29,19 @@
       {% endif %}
       <p>LLM (Qwen・Gemma・PLaMo) を OpenAI 互換の API で使うための API キー</p>
     </a>
+    {% if vm_enabled %}
+    <a class="card" href="{{ url_for('vm') }}">
+      <h3>自分の VM</h3>
+      {% if vm_error %}
+        <p class="status error">{{ vm_error[1] }}</p>
+      {% elif vms.vms or vms.requested %}
+        <p class="status ok">{{ vms.vms | length }} 台{% if vms.requested %} (依頼中 {{ vms.requested | length }}){% endif %}</p>
+      {% else %}
+        <p class="status">なし</p>
+      {% endif %}
+      <p>自分用の VM (Debian・Ubuntu・Ubuntu Desktop) を頼む・延ばす・公開する</p>
+    </a>
+    {% endif %}
     <a class="card" href="{{ url_for('rdp') }}">
       <h3>リモートデスクトップ</h3>
       <p>Ubuntu Desktop (cx01 など) に RDP で接続するためのファイル (.rdp) と入口のパスワード</p>

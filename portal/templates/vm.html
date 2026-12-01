@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}自分の VM{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('index') }}">&larr; ポータル</a></p>
+<h1>自分の VM</h1>
+
+{% if message %}
+<p class="message {{ message[0] }}">{{ message[1] }}{% if pr and message[0] == 'ok' %} (依頼 #{{ pr }}){% endif %}</p>
+{% endif %}
+
+{% if status %}
+{% set options = status.options %}
+<section class="panel">
+  <p>
+    頼んだ VM は管理者が確かめてから作ります。ログインして <code>sudo</code> できるのは自分だけです。
+    VM へは NetBird (VPN) を通して接続します。期限を過ぎると消えます (中のファイルも消えます)。
+  </p>
+  <p class="hint">
+    台数は依頼中のものも含めて {{ status.limits.max_vms }} 台まで、期限は今日から {{ status.limits.max_days }} 日までです。
+  </p>
+</section>
+
+{% for v in status.vms %}
+<section class="panel">
+  <h2>{{ v.name }}</h2>
+  <dl>
+    <dt>状態</dt>
+    <dd>
+      {% if v.created %}<span class="ok">作成済み</span>{% elif v.created is none %}不明{% else %}作成中{% endif %}
+      {% if v.pending %}<span class="warn">(依頼 #{{ v.pending.number }} が承認待ち)</span>{% endif %}
+    </dd>
+    <dt>接続先</dt>
+    <dd><code>{{ v.fqdn }}</code>{% if v.ip %} ({{ v.ip }}){% endif %}</dd>
+    <dt>OS / 大きさ</dt>
+    <dd>{{ options.os[v.os].label if v.os in options.os else v.os }} / {{ v.size }}</dd>
+    <dt>期限</dt>
+    <dd>{{ v.expires }}{% if v.expires < status.today %} <span class="error">(過ぎています)</span>{% endif %}</dd>
+    <dt>公開</dt>
+    <dd>{% if v.public_url %}<a href="{{ v.public_url }}">{{ v.public_url }}</a> → ポート {{ v.public_port }}{% else %}しない{% endif %}</dd>
+  </dl>
+  <p class="hint">
+    <code>ssh {{ status.username }}@{{ v.fqdn }}</code> (SSO のパスワード)。
+    {% if options.os[v.os] and options.os[v.os].kind == 'desktop' %}
+    画面は <a href="{{ url_for('rdp') }}">リモートデスクトップ</a> でホスト名 <code>{{ v.name }}</code> の接続ファイルを作って開きます。
+    {% endif %}
+  </p>
+
+  {% if not v.pending %}
+  <form method="post" action="{{ url_for('vm_extend', name=v.name) }}" class="inline">
+    <label>期限を延ばす (今日から何日)
+      <input type="number" name="days" min="1" max="{{ status.limits.max_days }}" value="30" required>
+    </label>
+    <button type="submit">延ばす</button>
+  </form>
+
+  <form method="post" action="{{ url_for('vm_public', name=v.name) }}" class="inline">
+    <label>https://{{ v.name }}.{{ status.public_domain }}/ で公開するポート (VM の HTTP)
+      <input type="number" name="public_port" min="1" max="65535" value="{{ v.public_port or '' }}">
+    </label>
+    <button type="submit">公開する</button>
+    {% if v.public_url %}<button type="submit" name="disable" value="1" class="link">公開をやめる</button>{% endif %}
+  </form>
+
+  <form method="post" action="{{ url_for('vm_delete', name=v.name) }}" class="inline">
+    <label>消すときは名前 (<code>{{ v.name }}</code>) を入れる
+      <input type="text" name="confirm" autocomplete="off" required>
+    </label>
+    <button type="submit" class="danger">消す</button>
+  </form>
+  {% endif %}
+</section>
+{% endfor %}
+
+{% for r in status.requested %}
+<section class="panel">
+  <h2>{{ r.name }}</h2>
+  <p><span class="warn">作成の依頼 #{{ r.number }} が承認待ちです。</span></p>
+</section>
+{% endfor %}
+
+<section class="panel">
+  <h2>VM を頼む</h2>
+  <form method="post" action="{{ url_for('vm_create') }}">
+    <label>名前 (英小文字・数字・-、20 文字まで)
+      <span><code>{{ status.username }}-</code><input type="text" name="name" pattern="[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?" maxlength="20" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="dev01"></span>
+    </label>
+    <label>OS
+      <select name="os" required>
+        {% for key, o in options.os.items() %}<option value="{{ key }}">{{ o.label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>大きさ
+      <select name="size" required>
+        {% for key in options.sizes.server %}<option value="{{ key }}">{{ key }}</option>{% endfor %}
+      </select>
+    </label>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>大きさ</th><th>サーバー (Debian・Ubuntu)</th><th>Desktop</th></tr></thead>
+      <tbody>
+        {% for key, s in options.sizes.server.items() %}
+        <tr><td>{{ key }}</td><td>{{ s.label }}</td><td>{{ options.sizes.desktop[key].label if key in options.sizes.desktop else '-' }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <label>期限 (今日から何日)
+      <input type="number" name="days" min="1" max="{{ status.limits.max_days }}" value="30" required>
+    </label>
+    <label>公開するポート (任意。https://&lt;名前&gt;.{{ status.public_domain }}/ を VM のこのポート (HTTP) に向ける)
+      <input type="number" name="public_port" min="1" max="65535">
+    </label>
+    <p class="hint">
+      Desktop はインストールに 16 GiB のメモリが要るので、同じ大きさでもサーバーより大きくなります。
+      公開すると、インターネットの誰でも見られます。
+    </p>
+    <button type="submit">頼む</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

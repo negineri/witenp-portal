@@ -157,3 +157,16 @@ pre {
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+
+/* VM の画面 */
+select {
+  padding: 8px 10px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+form.inline { margin-top: 16px; }
+label span { display: flex; align-items: center; gap: 4px; }
+label span input { flex: 1; }
