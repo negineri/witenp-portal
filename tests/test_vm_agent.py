@@ -243,3 +243,16 @@ def test_agent_routes(issuer):
     with pytest.raises(ApiError) as exc:
         agent.handle("DELETE", "/v1/vms/../../etc", user, {})
     assert exc.value.code == "not_found"
+
+
+def test_github_404_is_an_error_not_an_empty_list(monkeypatch):
+    """権限の無いトークンは private のリポジトリに 404 を返す。0 台と取り違えない。"""
+    gh = vm_agent.GitHub({"repo": "o/r", "token": "t"})
+    monkeypatch.setattr(gh, "request", lambda *a, **kw: None)
+    for call in (lambda: gh.list_dir(DIR), gh.open_pulls):
+        with pytest.raises(ApiError) as exc:
+            call()
+        assert exc.value.code == "github_failed"
+    req = vm_agent.Requests(CONFIG, gh, None)
+    with pytest.raises(ApiError):
+        req.status("alice")

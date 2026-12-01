@@ -122,7 +122,15 @@ class GitHub:
         items = self.request(
             "GET", f"/repos/{self.repo}/contents/{quoted}?ref={self.base}"
         )
-        return {i["name"]: i["sha"] for i in items or [] if i.get("type") == "file"}
+        if items is None:
+            # 置き場所はいつもある。404 はトークンからリポジトリが見えないとき (private の
+            # リポジトリは権限が無いと 404 になる)。「0 台」と取り違えないよう失敗にする
+            log(
+                3,
+                f"GitHub: {self.repo}/{path} not found; check the token's repository access",
+            )
+            raise ApiError(HTTPStatus.BAD_GATEWAY, "github_failed")
+        return {i["name"]: i["sha"] for i in items if i.get("type") == "file"}
 
     def read(self, path: str) -> str | None:
         quoted = urllib.parse.quote(path)
@@ -140,7 +148,13 @@ class GitHub:
                 "GET",
                 f"/repos/{self.repo}/pulls?state=open&base={self.base}&per_page=100&page={page}",
             )
-            pulls += batch or []
+            if batch is None:
+                log(
+                    3,
+                    f"GitHub: cannot list pull requests of {self.repo}; check the token",
+                )
+                raise ApiError(HTTPStatus.BAD_GATEWAY, "github_failed")
+            pulls += batch
             if not batch or len(batch) < 100:
                 break
         return [p for p in pulls if p["head"]["ref"].startswith(BRANCH_PREFIX)]
@@ -158,6 +172,7 @@ class GitHub:
         """main から branch を作り、path を書く (content が None なら消す) PR を開く。"""
         head = self.request("GET", f"/repos/{self.repo}/git/ref/heads/{self.base}")
         if head is None:
+            log(3, f"GitHub: {self.repo} branch {self.base} not found; check the token")
             raise ApiError(HTTPStatus.BAD_GATEWAY, "github_failed")
         self.request(
             "POST",
