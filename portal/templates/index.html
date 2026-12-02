@@ -29,6 +29,12 @@
       {% endif %}
       <p>LLM (Qwen・Gemma・PLaMo) を OpenAI 互換の API で使うための API キー</p>
     </a>
+    {% if account_enabled %}
+    <a class="card" href="{{ url_for('account') }}">
+      <h3>SSH 公開鍵とシェル</h3>
+      <p>サーバーに SSH で入るときの公開鍵とログインシェル (FreeIPA のアカウント)</p>
+    </a>
+    {% endif %}
     {% if vm_enabled %}
     <a class="card" href="{{ url_for('vm') }}">
       <h3>自分の VM</h3>

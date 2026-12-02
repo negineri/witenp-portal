@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}SSH 公開鍵とシェル{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('index') }}">&larr; ポータル</a></p>
+<h1>SSH 公開鍵とシェル</h1>
+
+{% if message %}
+<p class="message {{ message[0] }}">{{ message[1] }}</p>
+{% endif %}
+
+{% if status %}
+<section class="panel">
+  <p>
+    FreeIPA のアカウント (<code>{{ status.username }}</code>) の設定です。SSH で入れるサーバー
+    (自分の VM、web01 など) のすべてで使われます。変えた内容が各サーバーに届くまで、最大 90 分ほどかかります。
+  </p>
+</section>
+
+<section class="panel">
+  <h2>SSH の公開鍵</h2>
+  {% if status['keys'] %}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>種類</th><th>コメント</th><th>指紋</th><th></th></tr></thead>
+    <tbody>
+      {% for k in status['keys'] %}
+      <tr>
+        <td>{{ k.type }}</td>
+        <td>{{ k.comment or '-' }}</td>
+        <td><code>{{ k.fingerprint }}</code></td>
+        <td>
+          <form method="post" action="{{ url_for('account_delete_key') }}">
+            <input type="hidden" name="fingerprint" value="{{ k.fingerprint }}">
+            <button type="submit" class="danger">削除する</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p>登録されている鍵はありません。</p>
+  {% endif %}
+
+  {% if status['keys'] | length < status.max_keys %}
+  <form method="post" action="{{ url_for('account_add_key') }}">
+    <label>公開鍵 (<code>~/.ssh/id_ed25519.pub</code> などの中身を 1 行)
+      <textarea name="key" rows="3" required spellcheck="false" autocomplete="off" placeholder="ssh-ed25519 AAAA... you@laptop"></textarea>
+    </label>
+    <p class="hint">秘密鍵 (<code>.pub</code> が付かないファイル) は貼らないでください。鍵は {{ status.max_keys }} 本まで登録できます。</p>
+    <button type="submit">登録する</button>
+  </form>
+  {% else %}
+  <p class="hint">鍵は {{ status.max_keys }} 本まで登録できます。使わない鍵を消してから登録してください。</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>ログインシェル</h2>
+  <form method="post" action="{{ url_for('account_shell') }}">
+    <label>シェル (今は <code>{{ status.shell or '未設定' }}</code>)
+      <select name="shell" required>
+        {% for sh in status.shells %}<option value="{{ sh }}"{% if sh == status.shell %} selected{% endif %}>{{ sh }}</option>{% endfor %}
+      </select>
+    </label>
+    <button type="submit">変える</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

@@ -139,6 +139,54 @@ VM_MESSAGES = {
 }
 
 
+# SSH 公開鍵とシェルの画面の文言。エージェント (account-agent) のエラーコードも
+ACCOUNT_MESSAGES = {
+    "key_added": (
+        "ok",
+        "SSH の公開鍵を登録しました。各サーバーに届くまで最大 90 分ほどかかります。",
+    ),
+    "key_deleted": (
+        "ok",
+        "SSH の公開鍵を削除しました。各サーバーに届くまで最大 90 分ほどかかります。",
+    ),
+    "shell_changed": (
+        "ok",
+        "ログインシェルを変えました。各サーバーに届くまで最大 90 分ほどかかります。",
+    ),
+    "invalid_key": (
+        "error",
+        "公開鍵の形が正しくありません。~/.ssh/id_ed25519.pub などの中身 (1 行) を貼ってください。",
+    ),
+    "unsupported_key_type": (
+        "error",
+        "この種類の鍵は登録できません (ed25519・ECDSA・RSA と、そのセキュリティキー版だけ)。オプション付きの行も受け付けません。",
+    ),
+    "key_too_weak": (
+        "error",
+        "RSA の鍵は 2048 ビット以上にしてください (ed25519 がおすすめです)。",
+    ),
+    "invalid_comment": ("error", "鍵のコメントに使えない文字が含まれています。"),
+    "key_exists": ("error", "その鍵は既に登録されています。"),
+    "too_many_keys": (
+        "error",
+        "登録できる鍵の数の上限です。使わない鍵を消してから登録してください。",
+    ),
+    "key_not_found": ("error", "その鍵は見つかりませんでした。"),
+    "invalid_shell": ("error", "そのシェルは選べません。"),
+    "not_allowed": ("error", "SSH の公開鍵とシェルを変える権限がありません。"),
+    "user_not_found": (
+        "error",
+        "アカウントが見つかりません。管理者に連絡してください。",
+    ),
+    "invalid_token": MESSAGES["invalid_token"],
+    "unavailable": (
+        "error",
+        "アカウントの受付 (account-agent) に接続できませんでした。時間をおいてやり直してください。",
+    ),
+    "failed": ("error", "変更できませんでした。続くようなら管理者に連絡してください。"),
+}
+
+
 def log(level: int, message: str) -> None:
     """journald が解釈する <N> 付きで 1 行ずつ出す (3=err, 4=warning, 6=info)。"""
     for line in message.splitlines() or [""]:
@@ -199,6 +247,13 @@ def smb_agent() -> Agent:
 
 def inference_agent() -> Agent:
     c = app.config["PORTAL"]["inference_agent"]
+    return Agent(url=c["url"], key=c["key"], ca_file=c["ca_file"])
+
+
+def account_agent() -> Agent | None:
+    c = app.config["PORTAL"].get("account_agent")
+    if not c:
+        return None
     return Agent(url=c["url"], key=c["key"], ca_file=c["ca_file"])
 
 
@@ -290,6 +345,7 @@ def index():
     vms, vm_error = vm_status()
     return render_template(
         "index.html",
+        account_enabled=account_agent() is not None,
         vm_enabled=vm_agent() is not None,
         vms=vms,
         vm_error=VM_MESSAGES.get(vm_error, VM_MESSAGES["failed"]) if vm_error else None,
@@ -541,3 +597,50 @@ def vm_delete(name: str):
     if request.form.get("confirm", "").strip() != name:
         return redirect(url_for("vm", result="confirm_mismatch"))
     return vm_action("DELETE", vm_path(name), None)
+
+
+# --- SSH 公開鍵とシェル (account-agent) ----------------------------------- #
+
+
+@app.get("/account")
+def account():
+    agent = account_agent()
+    if agent is None:
+        abort(404)
+    status, error = None, None
+    try:
+        status = agent.call("GET", "/v1/account", g.token)
+    except AgentError as exc:
+        error = exc.code
+    code = error or request.args.get("result")
+    message = ACCOUNT_MESSAGES.get(code, ACCOUNT_MESSAGES["failed"]) if code else None
+    return render_template("account.html", status=status, message=message)
+
+
+def account_action(method: str, path: str, body: dict, done: str):
+    agent = account_agent()
+    if agent is None:
+        abort(404)
+    try:
+        agent.call(method, path, g.token, body)
+    except AgentError as exc:
+        return redirect(url_for("account", result=exc.code))
+    return redirect(url_for("account", result=done))
+
+
+@app.post("/account/keys")
+def account_add_key():
+    body = {"key": request.form.get("key", "")}
+    return account_action("POST", "/v1/account/keys", body, "key_added")
+
+
+@app.post("/account/keys/delete")
+def account_delete_key():
+    body = {"fingerprint": request.form.get("fingerprint", "")}
+    return account_action("POST", "/v1/account/keys/delete", body, "key_deleted")
+
+
+@app.post("/account/shell")
+def account_shell():
+    body = {"shell": request.form.get("shell", "")}
+    return account_action("PUT", "/v1/account/shell", body, "shell_changed")
