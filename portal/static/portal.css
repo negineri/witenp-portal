@@ -170,3 +170,15 @@ select {
 form.inline { margin-top: 16px; }
 label span { display: flex; align-items: center; gap: 4px; }
 label span input { flex: 1; }
+
+/* SSH 公開鍵とシェルの画面 */
+textarea {
+  padding: 8px 10px;
+  font: 0.85rem ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+td form { display: inline; }
