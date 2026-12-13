@@ -38,12 +38,30 @@
     <dt>公開</dt>
     <dd>{% if v.public_url %}<a href="{{ v.public_url }}">{{ v.public_url }}</a> → ポート {{ v.public_port }}{% else %}しない{% endif %}</dd>
   </dl>
+  {% set kind = options.os[v.os].kind if v.os in options.os else '' %}
+  {% if kind == 'windows' %}
+  <p class="hint">
+    リモートデスクトップで、ユーザー名 <code>{{ status.username }}</code> と、下で決めたパスワードで入ります
+    (SSO のパスワードではありません)。<code>{{ status.username }}</code> は管理者 (Administrators) です。
+    <a href="{{ url_for('vm_rdp', name=v.name) }}">接続ファイル (.rdp) をダウンロードする</a>。
+    自己署名の証明書の確認が出たら、接続先が <code>{{ v.fqdn }}</code> であることを確かめてから続けます。
+  </p>
+  {% if v.created %}
+  <form method="post" action="{{ url_for('vm_password', name=v.name) }}" class="inline">
+    <p>Windows のパスワードを決める (アカウントが無ければ作ります)</p>
+    {% with min_password_length = status.windows.min_password_length %}{% include "_password_fields.html" %}{% endwith %}
+    <p class="hint">英大文字・英小文字・数字・記号のうち 3 種類以上を使い、ユーザー名を含めないでください。作ってすぐは Windows の導入が終わるまで (20 分ほど) 設定できません。</p>
+    <button type="submit">設定する</button>
+  </form>
+  {% endif %}
+  {% else %}
   <p class="hint">
     <code>ssh {{ status.username }}@{{ v.fqdn }}</code> (SSO のパスワード)。
-    {% if options.os[v.os] and options.os[v.os].kind == 'desktop' %}
+    {% if kind == 'desktop' %}
     画面は <a href="{{ url_for('rdp') }}">リモートデスクトップ</a> でホスト名 <code>{{ v.name }}</code> の接続ファイルを作って開きます。
     {% endif %}
   </p>
+  {% endif %}
 
   {% if not v.pending %}
   <form method="post" action="{{ url_for('vm_extend', name=v.name) }}" class="inline">
@@ -96,10 +114,10 @@
     </label>
     <div class="table-wrap">
     <table>
-      <thead><tr><th>大きさ</th><th>サーバー (Debian・Ubuntu)</th><th>Desktop</th></tr></thead>
+      <thead><tr><th>大きさ</th><th>サーバー (Debian・Ubuntu)</th><th>Desktop</th>{% if options.sizes.windows %}<th>Windows</th>{% endif %}</tr></thead>
       <tbody>
         {% for key, s in options.sizes.server.items() %}
-        <tr><td>{{ key }}</td><td>{{ s.label }}</td><td>{{ options.sizes.desktop[key].label if key in options.sizes.desktop else '-' }}</td></tr>
+        <tr><td>{{ key }}</td><td>{{ s.label }}</td><td>{{ options.sizes.desktop[key].label if key in options.sizes.desktop else '-' }}</td>{% if options.sizes.windows %}<td>{{ options.sizes.windows[key].label if key in options.sizes.windows else '-' }}</td>{% endif %}</tr>
         {% endfor %}
       </tbody>
     </table>
@@ -112,6 +130,7 @@
     </label>
     <p class="hint">
       Desktop はインストールに 16 GiB のメモリが要るので、同じ大きさでもサーバーより大きくなります。
+      {% if options.sizes.windows %}Windows は検証用の評価版 (Windows Server) で、作ってから 180 日で使えなくなります。{% endif %}
       公開すると、インターネットの誰でも見られます。
     </p>
     <button type="submit">頼む</button>

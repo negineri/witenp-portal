@@ -24,12 +24,15 @@ STATUS = {
         "os": {
             "debian13": {"label": "Debian 13", "kind": "server"},
             "ubuntu-desktop2604": {"label": "Ubuntu Desktop 26.04", "kind": "desktop"},
+            "windows-server2025": {"label": "Windows Server 2025", "kind": "windows"},
         },
         "sizes": {
             "server": {"small": {"label": "2 コア / 4 GiB / 32 GiB"}},
             "desktop": {"small": {"label": "4 コア / 16 GiB / 64 GiB"}},
+            "windows": {"small": {"label": "2 コア / 4 GiB / 64 GiB"}},
         },
     },
+    "windows": {"min_password_length": 12},
     "vms": [
         {
             "name": "alice-desk01",
@@ -42,7 +45,19 @@ STATUS = {
             "created": True,
             "ip": "10.0.0.5",
             "pending": None,
-        }
+        },
+        {
+            "name": "alice-win01",
+            "fqdn": "alice-win01.os1.example",
+            "os": "windows-server2025",
+            "size": "small",
+            "expires": "2027-01-30",
+            "public_port": None,
+            "public_url": None,
+            "created": True,
+            "ip": "10.0.0.6",
+            "pending": None,
+        },
     ],
     "requested": [{"name": "alice-dev02", "number": 7, "action": "create"}],
 }
@@ -87,6 +102,8 @@ def calls(portal, monkeypatch):
         if path == "/v1/vms" and method == "GET":
             return STATUS
         if self.url == "https://127.0.0.1:9":
+            if path.endswith("/password"):
+                return {"status": "ok"}
             if path.startswith("/v1/vms"):
                 return {
                     "pull_request": {"number": 12, "url": "https://github.example/12"}
@@ -114,7 +131,7 @@ def test_vm_page(client, calls):
 
 def test_index_card(client, calls):
     res = client.get("/", headers=HEADERS)
-    assert "1 台 (依頼中 1)" in res.text
+    assert "2 台 (依頼中 1)" in res.text
 
 
 def test_create(client, calls):
@@ -179,3 +196,37 @@ def test_bad_names_never_reach_the_agent(client, calls):
 def test_result_message(client, calls):
     res = client.get("/vm?result=requested&pr=12", headers=HEADERS)
     assert "依頼を出しました" in res.text and "(依頼 #12)" in res.text
+
+
+def test_windows_vm(client, calls):
+    page = client.get("/vm", headers=HEADERS).get_data(as_text=True)
+    assert "/vm/alice-win01/password" in page
+    assert "/vm/alice-win01/rdp" in page
+    # Desktop には Windows のパスワードの欄を出さない
+    assert "/vm/alice-desk01/password" not in page
+    assert "<th>Windows</th>" in page
+
+
+def test_windows_password(client, calls):
+    form = {"password": "Correct-Horse-9", "password_confirm": "Correct-Horse-9"}
+    res = client.post("/vm/alice-win01/password", headers=HEADERS, data=form)
+    assert res.status_code == 302
+    assert "result=password_set" in res.headers["Location"]
+    assert calls[-1][1:] == (
+        "PUT",
+        "/v1/vms/alice-win01/password",
+        {"password": "Correct-Horse-9"},
+    )
+    form["password_confirm"] = "other"
+    res = client.post("/vm/alice-win01/password", headers=HEADERS, data=form)
+    assert "result=password_mismatch" in res.headers["Location"]
+    assert len([c for c in calls if c[2].endswith("/password")]) == 1
+
+
+def test_windows_rdp_file(client, calls):
+    res = client.get("/vm/alice-win01/rdp", headers=HEADERS)
+    text = res.get_data().decode("utf-16")
+    assert "full address:s:alice-win01.os1.example:3389" in text
+    assert "username:s:alice" in text
+    assert "password" not in text
+    assert client.get("/vm/..%2Fx/rdp", headers=HEADERS).status_code == 404

@@ -23,12 +23,15 @@ CONFIG = {
         "os": {
             "debian13": {"label": "Debian 13", "kind": "server"},
             "ubuntu-desktop2604": {"label": "Ubuntu Desktop 26.04", "kind": "desktop"},
+            "windows-server2025": {"label": "Windows Server 2025", "kind": "windows"},
         },
         "sizes": {
             "server": {"small": {"label": "2 コア"}, "large": {"label": "8 コア"}},
             "desktop": {"small": {"label": "4 コア / 16 GiB"}},
+            "windows": {"small": {"label": "2 コア / 4 GiB"}},
         },
     },
+    "windows": {"min_password_length": 12},
 }
 
 
@@ -256,3 +259,124 @@ def test_github_404_is_an_error_not_an_empty_list(monkeypatch):
     req = vm_agent.Requests(CONFIG, gh, None)
     with pytest.raises(ApiError):
         req.status("alice")
+
+
+# --- Windows のパスワード ----------------------------------------------------- #
+
+
+class FakeNetBox:
+    def __init__(self, vms):
+        self.vms = vms
+
+    def vm(self, fqdn):
+        return self.vms.get(fqdn, {})
+
+
+class FakeWindows:
+    def __init__(self):
+        self.calls = []
+
+    def set_password(self, alias, ip, username, password):
+        self.calls.append((alias, ip, username, password))
+
+
+@pytest.fixture
+def win(gh):
+    windows = FakeWindows()
+    netbox = FakeNetBox({"alice-win01.os1.example": {"id": 42, "ip": "10.0.0.9"}})
+    req = vm_agent.Requests(CONFIG, gh, netbox, windows)
+    req.create("alice", body(name="win01", os="windows-server2025"))
+    gh.merge(1)
+    req.create("alice", body(name="dev01"))
+    gh.merge(2)
+    return req, windows
+
+
+def test_set_windows_password(win):
+    req, windows = win
+    assert req.set_password("alice", "alice-win01", {"password": "Correct-Horse-9"})
+    # 同じ名前で作り直した VM と取り違えないよう、NetBox の ID を別名に含める
+    assert windows.calls == [("alice-win01-42", "10.0.0.9", "alice", "Correct-Horse-9")]
+
+
+@pytest.mark.parametrize(
+    "user,name,password,code",
+    [
+        ("bob", "alice-win01", "Correct-Horse-9", "not_found"),
+        ("alice", "alice-nope", "Correct-Horse-9", "not_found"),
+        ("alice", "alice-dev01", "Correct-Horse-9", "not_windows"),
+        ("alice", "alice-win01", "Short-9", "password_too_short"),
+        ("alice", "alice-win01", None, "password_too_short"),
+        ("alice", "alice-win01", "A-1" + "a" * 130, "password_too_long"),
+        (
+            "alice",
+            "alice-win01",
+            "Correct-Horse\n9",
+            "password_contains_control_characters",
+        ),
+        ("alice", "alice-win01", "correcthorsebattery", "password_too_simple"),
+        ("alice", "alice-win01", "Alice-Password-9", "password_too_simple"),
+    ],
+)
+def test_set_windows_password_rejects(win, user, name, password, code):
+    req, windows = win
+    with pytest.raises(ApiError) as exc:
+        req.set_password(user, name, {"password": password})
+    assert exc.value.code == code
+    assert windows.calls == []
+
+
+def test_set_windows_password_waits_for_the_vm(gh):
+    windows = FakeWindows()
+    req = vm_agent.Requests(CONFIG, gh, FakeNetBox({}), windows)
+    req.create("alice", body(name="win01", os="windows-server2025"))
+    gh.merge(1)
+    with pytest.raises(ApiError) as exc:
+        req.set_password("alice", "alice-win01", {"password": "Correct-Horse-9"})
+    assert exc.value.code == "not_ready"
+
+
+def test_windows_ssh(monkeypatch, tmp_path):
+    """パスワードはコマンドラインに出さず、標準入力の PowerShell に base64 で埋める。"""
+    seen = {}
+
+    def run(command, input, **kw):
+        seen["command"], seen["input"] = command, input
+        return vm_agent.subprocess.CompletedProcess(command, 0, "WITENP-OK\r\n", "")
+
+    monkeypatch.setattr(vm_agent.subprocess, "run", run)
+    w = vm_agent.Windows({"ssh_key": "/k", "known_hosts": str(tmp_path / "kh")})
+    w.set_password("alice-win01-42", "10.0.0.9", "alice", "Pa'ss-\"word-9")
+    assert seen["command"][-2] == "Administrator@10.0.0.9"
+    assert "HostKeyAlias=alice-win01-42" in seen["command"]
+    assert not any("Pa'ss" in c for c in seen["command"])
+    assert "Pa'ss" not in seen["input"]
+    encoded = vm_agent.base64.b64encode("Pa'ss-\"word-9".encode()).decode()
+    assert f"FromBase64String('{encoded}')" in seen["input"]
+
+    def rejected(command, input, **kw):
+        return vm_agent.subprocess.CompletedProcess(command, 0, "WITENP-REJECTED", "")
+
+    monkeypatch.setattr(vm_agent.subprocess, "run", rejected)
+    with pytest.raises(ApiError) as exc:
+        w.set_password("a", "10.0.0.9", "alice", "x")
+    assert exc.value.code == "password_rejected"
+
+    def refused(command, input, **kw):
+        return vm_agent.subprocess.CompletedProcess(command, 255, "", "refused")
+
+    monkeypatch.setattr(vm_agent.subprocess, "run", refused)
+    with pytest.raises(ApiError) as exc:
+        w.set_password("a", "10.0.0.9", "alice", "x")
+    assert exc.value.code == "vm_unreachable"
+
+
+def test_password_route_is_outside_the_pr_lock(win):
+    req, windows = win
+    agent = vm_agent.Agent.__new__(vm_agent.Agent)
+    agent.requests = req
+    agent.write_lock = None  # 使えば落ちる
+    agent.handle(
+        "PUT", "/v1/vms/alice-win01/password", "alice", {"password": "Correct-Horse-9"}
+    )
+    assert len(windows.calls) == 1
