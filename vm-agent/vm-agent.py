@@ -18,8 +18,13 @@ VM そのものは作らない。ansible-witenp の terraform/os1/vm-member/vms/
   POST   /v1/vms/<name>/extend       期限を延ばす {"days"} (今日から数え直す)
   PUT    /v1/vms/<name>/public       公開を変える {"public_port": <番号> | null}
   DELETE /v1/vms/<name>              消す
+  PUT    /v1/vms/<name>/password     Windows のパスワードを決める {"password"}
 
 依頼はどれも PR になり、応答には PR の番号と URL を返す。1 台に開いている依頼は 1 本だけ。
+
+Windows の VM は IPA に参加できないので、持ち主はローカルのアカウント (uid と同じ名前) で
+ログインする。そのパスワードは PR にせず、vm-agent が VM に SSH (Administrator、鍵) で入って
+決める。アカウントが無ければ作り、Administrators と Remote Desktop Users に入れる。
 
   vm-agent --config <path> sweep
 
@@ -39,6 +44,7 @@ import json
 import re
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import urllib.error
@@ -233,7 +239,80 @@ class NetBox:
         if not results:
             return {}
         ip = (results[0].get("primary_ip4") or {}).get("address", "")
-        return {"ip": ip.split("/")[0] or None}
+        return {"id": results[0].get("id"), "ip": ip.split("/")[0] or None}
+
+
+# --- Windows --------------------------------------------------------------- #
+
+# Windows に渡す PowerShell。パスワードは base64 にして埋め、コマンドラインに出さない
+# (標準入力で渡す)。グループは表示名ではなく既知の SID で指す
+WINDOWS_PASSWORD_SCRIPT = """\
+$ErrorActionPreference = 'Stop'
+$u = '{username}'
+$p = ConvertTo-SecureString ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{password}'))) -AsPlainText -Force
+try {{ if (Get-LocalUser -Name $u -ErrorAction SilentlyContinue) {{ Set-LocalUser -Name $u -Password $p -PasswordNeverExpires $true }} else {{ New-LocalUser -Name $u -Password $p -PasswordNeverExpires -AccountNeverExpires | Out-Null }} }} catch [Microsoft.PowerShell.Commands.InvalidPasswordException] {{ 'WITENP-REJECTED'; exit 0 }}
+foreach ($sid in 'S-1-5-32-544', 'S-1-5-32-555') {{ if (-not (Get-LocalGroupMember -SID $sid | Where-Object {{ $_.Name -like "*\\$u" }})) {{ Add-LocalGroupMember -SID $sid -Member $u }} }}
+'WITENP-OK'
+"""
+
+
+class Windows:
+    """持ち主の Windows の VM に SSH で入り、ローカルのアカウントのパスワードを決める。
+
+    鍵は Terraform が cloud-init で Administrator に入れる (ansible-witenp の
+    docs/windows-vm.md)。ホストの鍵は最初の接続で覚える。同じ名前で作り直した VM と
+    取り違えないよう、NetBox の VM の ID を別名に含める。
+    """
+
+    def __init__(self, config: dict):
+        self.ssh_key = config["ssh_key"]
+        self.known_hosts = config["known_hosts"]
+        self.user = config.get("user", "Administrator")
+        self.timeout = config.get("timeout", 90)
+
+    def set_password(self, alias: str, ip: str, username: str, password: str) -> None:
+        script = WINDOWS_PASSWORD_SCRIPT.format(
+            username=username,
+            password=base64.b64encode(password.encode()).decode(),
+        )
+        command = [
+            "ssh",
+            "-i",
+            self.ssh_key,
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            f"UserKnownHostsFile={self.known_hosts}",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            f"HostKeyAlias={alias}",
+            "-o",
+            "ConnectTimeout=10",
+            f"{self.user}@{ip}",
+            "powershell -NoProfile -NonInteractive -Command -",
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                input=script,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            log(3, f"{alias}: SSH timed out")
+            raise ApiError(HTTPStatus.BAD_GATEWAY, "vm_unreachable") from exc
+        if "WITENP-REJECTED" in result.stdout:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "password_rejected")
+        if result.returncode != 0 or "WITENP-OK" not in result.stdout:
+            detail = (result.stderr or result.stdout)[-500:]
+            log(
+                3, f"{alias}: setting the password failed: {result.returncode} {detail}"
+            )
+            raise ApiError(HTTPStatus.BAD_GATEWAY, "vm_unreachable")
 
 
 # --- VM の依頼 ------------------------------------------------------------- #
@@ -242,10 +321,17 @@ class NetBox:
 class Requests:
     """vms/<name>.yaml の読み書きと、決まりの検査 (Terraform の vms.tf と同じ)。"""
 
-    def __init__(self, config: dict, github: GitHub, netbox: NetBox | None):
+    def __init__(
+        self,
+        config: dict,
+        github: GitHub,
+        netbox: NetBox | None,
+        windows: Windows | None = None,
+    ):
         self.config = config
         self.github = github
         self.netbox = netbox
+        self.windows = windows
         self.dir = config["vms_dir"].rstrip("/")
         self.limits = config["limits"]
         self.options = config["options"]
@@ -319,7 +405,15 @@ class Requests:
             "options": self.options,
             "domain": domain,
             "public_domain": self.config["public_domain"],
+            "windows": {
+                "min_password_length": self.windows_config().get(
+                    "min_password_length", 12
+                )
+            },
         }
+
+    def windows_config(self) -> dict:
+        return self.config.get("windows") or {}
 
     def public_url(self, name: str, port) -> str | None:
         if port is None:
@@ -479,6 +573,45 @@ class Requests:
             "- [ ] plan コメントの中身がこの表のとおり\n"
         )
 
+    # --- Windows のパスワード ------------------------------------------------ #
+
+    def check_password(self, username: str, password) -> str:
+        """Windows の既定の決まり (長さと、4 種の文字のうち 3 種、名前を含まない) を先に見る。"""
+        if not isinstance(password, str):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "password_too_short")
+        if len(password) < self.windows_config().get("min_password_length", 12):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "password_too_short")
+        if len(password) > 128:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "password_too_long")
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in password):
+            raise ApiError(
+                HTTPStatus.BAD_REQUEST, "password_contains_control_characters"
+            )
+        kinds = [
+            any(c.isupper() for c in password),
+            any(c.islower() for c in password),
+            any(c.isdigit() for c in password),
+            any(not c.isalnum() for c in password),
+        ]
+        if sum(kinds) < 3 or username.lower() in password.lower():
+            raise ApiError(HTTPStatus.BAD_REQUEST, "password_too_simple")
+        return password
+
+    def set_password(self, username: str, name: str, body: dict) -> dict:
+        vm = self.all_vms().get(name)
+        if vm is None or vm.get("owner") != username:
+            raise ApiError(HTTPStatus.NOT_FOUND, "not_found")
+        kind = self.options["os"].get(vm.get("os"), {}).get("kind")
+        if kind != "windows" or self.windows is None:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "not_windows")
+        password = self.check_password(username, body.get("password"))
+        nb = self.netbox.vm(f"{name}.{self.config['domain']}") if self.netbox else None
+        if not nb or not nb.get("ip"):
+            raise ApiError(HTTPStatus.CONFLICT, "not_ready")
+        self.windows.set_password(f"{name}-{nb['id']}", nb["ip"], username, password)
+        log(6, f"{username}: set the Windows password on {name}")
+        return {"status": "ok"}
+
     # --- 期限切れ ---------------------------------------------------------- #
 
     def sweep(self) -> int:
@@ -582,6 +715,10 @@ class Agent:
     def handle(self, method: str, path: str, username: str, body: dict) -> dict:
         if method == "GET" and path == "/v1/vms":
             return self.requests.status(username)
+        # SSH で VM に入るので時間がかかる。PR を作る依頼の順番待ちには入れない
+        m = re.fullmatch(r"/v1/vms/([a-z0-9-]{1,63})/password", path)
+        if m and method == "PUT":
+            return self.requests.set_password(username, m.group(1), body)
         with self.write_lock:
             if method == "POST" and path == "/v1/vms":
                 return self.requests.create(username, body)
@@ -682,7 +819,8 @@ class Server(ThreadingHTTPServer):
 
 def build(config: dict) -> Requests:
     netbox = NetBox(config["netbox"]) if config.get("netbox") else None
-    return Requests(config, GitHub(config["github"]), netbox)
+    windows = Windows(config["windows"]) if config.get("windows") else None
+    return Requests(config, GitHub(config["github"]), netbox, windows)
 
 
 def serve(config: dict) -> None:

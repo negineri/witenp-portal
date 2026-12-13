@@ -100,7 +100,34 @@ INFERENCE_MESSAGES = {
 VM_MESSAGES = {
     "requested": (
         "ok",
-        "依頼を出しました。管理者が確かめて承認すると反映されます (VM ができるまで数分、Desktop は 1 時間ほど)。",
+        "依頼を出しました。管理者が確かめて承認すると反映されます (VM ができるまで数分、Windows は 20 分ほど、Desktop は 1 時間ほど)。",
+    ),
+    "password_set": (
+        "ok",
+        "Windows のパスワードを設定しました。リモートデスクトップで自分のユーザー名とこのパスワードで入れます。",
+    ),
+    "password_mismatch": MESSAGES["password_mismatch"],
+    "password_too_short": MESSAGES["password_too_short"],
+    "password_too_long": MESSAGES["password_too_long"],
+    "password_contains_control_characters": MESSAGES[
+        "password_contains_control_characters"
+    ],
+    "password_too_simple": (
+        "error",
+        "英大文字・英小文字・数字・記号のうち 3 種類以上を使い、ユーザー名を含めないでください (Windows の決まり)。",
+    ),
+    "password_rejected": (
+        "error",
+        "Windows がこのパスワードを受け付けませんでした。別のパスワードにしてください。",
+    ),
+    "not_windows": ("error", "この VM は Windows ではありません。"),
+    "not_ready": (
+        "error",
+        "VM がまだできていません。作成済みになってからやり直してください。",
+    ),
+    "vm_unreachable": (
+        "error",
+        "VM に接続できませんでした。作ってすぐなら Windows の導入が終わっていません (20 分ほど)。時間をおいてやり直してください。",
     ),
     "invalid_name": (
         "error",
@@ -597,6 +624,44 @@ def vm_delete(name: str):
     if request.form.get("confirm", "").strip() != name:
         return redirect(url_for("vm", result="confirm_mismatch"))
     return vm_action("DELETE", vm_path(name), None)
+
+
+@app.post("/vm/<name>/password")
+def vm_password(name: str):
+    # Windows のローカルのアカウントのパスワード。PR にはせず、vm-agent が VM に入って決める
+    agent = vm_agent()
+    if agent is None:
+        abort(404)
+    path = vm_path(name, "/password")
+    password = request.form.get("password", "")
+    if password != request.form.get("password_confirm", ""):
+        return redirect(url_for("vm", result="password_mismatch"))
+    try:
+        agent.call("PUT", path, g.token, {"password": password})
+    except AgentError as exc:
+        return redirect(url_for("vm", result=exc.code))
+    return redirect(url_for("vm", result="password_set"))
+
+
+@app.get("/vm/<name>/rdp")
+def vm_rdp(name: str):
+    # Windows の VM へ、自分のユーザー名で直接入る .rdp。パスワードは入れない
+    if vm_agent() is None or not VM_NAME.fullmatch(name):
+        abort(404)
+    host = f"{name}.{app.config['PORTAL']['rdp']['domain']}"
+    content = (
+        f"full address:s:{host}:3389\n"
+        f"username:s:{g.username}\n"
+        "prompt for credentials on client:i:1\n"
+        "screen mode id:i:2\n"
+        "dynamic resolution:i:1\n"
+    )
+    log(6, f"{g.username} downloaded an RDP file for {host}")
+    return Response(
+        content.encode("utf-16"),
+        mimetype="application/x-rdp",
+        headers={"Content-Disposition": f'attachment; filename="{name}.rdp"'},
+    )
 
 
 # --- SSH 公開鍵とシェル (account-agent) ----------------------------------- #

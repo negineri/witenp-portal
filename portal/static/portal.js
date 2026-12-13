@@ -22,7 +22,11 @@ function randomPassword(length) {
 for (const button of document.querySelectorAll("[data-generate-password]")) {
   button.addEventListener("click", () => {
     const form = button.closest("form");
-    const password = randomPassword(20);
+    // Windows の決まり (4 種の文字のうち 3 種) に通るよう、4 種とも含むまで作り直す
+    let password;
+    do {
+      password = randomPassword(20);
+    } while (![/[A-Z]/, /[a-z]/, /[0-9]/, /[^A-Za-z0-9]/].every((re) => re.test(password)));
     for (const input of form.querySelectorAll("input[type=password]")) {
       input.value = password;
     }
