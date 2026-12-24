@@ -49,6 +49,7 @@ import jwt
 
 MAX_BODY_BYTES = 4096
 KEY_PREFIX = "wip-"
+MEMBERS_RETRY_INTERVAL = 10
 
 
 def log(level: int, message: str) -> None:
@@ -213,14 +214,21 @@ class Agent:
 
     def prune_forever(self) -> None:
         group = self.config["required_group"]
+        failed = False
         while True:
             try:
                 members = set(grp.getgrnam(group).gr_mem)
-            except KeyError:
-                log(3, f"cannot read the members of {group} (sssd); keeping all keys")
             except Exception as exc:  # noqa: BLE001 - 次の回にやり直す
-                log(3, f"cannot read the members of {group}: {exc!r}")
+                # パッケージの更新では sssd と一緒に再起動され、起動の直後だけ読めない。
+                # 1 回目は知らせずに読み直し、それでも読めないときだけ出す
+                if not failed:
+                    failed = True
+                    time.sleep(MEMBERS_RETRY_INTERVAL)
+                    continue
+                reason = " (sssd)" if isinstance(exc, KeyError) else f": {exc!r}"
+                log(3, f"cannot read the members of {group}{reason}; keeping all keys")
             else:
+                failed = False
                 if members:
                     self.keys.prune(members)
                 else:
